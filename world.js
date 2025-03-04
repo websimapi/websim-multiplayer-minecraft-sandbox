@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import { BLOCKS, BLOCK_COLORS } from './constants.js';
+import { BLOCKS, BLOCK_COLORS, CHUNK_SIZE } from './constants.js';
+import { generateChunkTerrain } from './terrain.js';
 
 // Materials
 const blockMaterials = {};
@@ -21,94 +22,61 @@ export function createBlockMesh(x, y, z, blockType) {
   return mesh;
 }
 
+// Get chunk coordinates from block coordinates
+export function getChunkCoords(x, z) {
+  return {
+    chunkX: Math.floor(x / CHUNK_SIZE),
+    chunkZ: Math.floor(z / CHUNK_SIZE)
+  };
+}
+
+// Get chunk key from chunk coordinates
+export function getChunkKey(chunkX, chunkZ) {
+  return `${chunkX},${chunkZ}`;
+}
+
 // Initialize the world
-export async function initWorld(room, scene) {
+export async function initWorld(room, scene, seed) {
   try {
-    console.log("Attempting to load world data...");
+    console.log("Initializing world with seed:", seed);
+    document.getElementById('loading').textContent = 'Generating world...';
     
-    // Try to get existing world data first
-    let worlds = room.collection('world').getList();
+    // Load or generate chunks around player
+    const chunks = {};
+    const loadedChunks = {};
     
-    // If no data yet, wait for it with a timeout
-    if (!worlds || worlds.length === 0) {
-      worlds = await new Promise((resolve, reject) => {
-        const timeout = setTimeout(() => {
-          console.log("World data timeout - creating new world");
-          resolve([]);
-        }, 2000);
-        
-        const unsubscribe = room.collection('world').subscribe(worldData => {
-          if (worldData && worldData.length > 0) {
-            clearTimeout(timeout);
-            unsubscribe();
-            resolve(worldData);
-          }
-        });
+    // Load chunks from database
+    const chunkRecords = room.collection('chunk').getList();
+    
+    if (chunkRecords && chunkRecords.length > 0) {
+      console.log(`Found ${chunkRecords.length} existing chunks`);
+      // Convert array of chunks to object keyed by chunkKey
+      chunkRecords.forEach(chunk => {
+        chunks[chunk.chunkKey] = chunk;
+        loadedChunks[chunk.chunkKey] = true;
       });
     }
     
-    let worldData;
+    // Create initial chunks around spawn if they don't exist
+    const startX = -1;
+    const startZ = -1;
+    const endX = 2;
+    const endZ = 2;
     
-    if (!worlds || worlds.length === 0) {
-      console.log("No existing world found. Creating new world...");
-      // Create a flat world with grass on top and dirt underneath
-      const blocks = {};
-      
-      for (let x = 0; x < 32; x++) {
-        for (let z = 0; z < 32; z++) {
-          // Ground level is y=0
-          blocks[`${x},0,${z}`] = BLOCKS.GRASS;
-          
-          // Dirt underneath
-          for (let y = -1; y >= -3; y--) {
-            blocks[`${x},${y},${z}`] = BLOCKS.DIRT;
-          }
-          
-          // Stone below dirt
-          for (let y = -4; y >= -8; y--) {
-            blocks[`${x},${y},${z}`] = BLOCKS.STONE;
-          }
+    for (let chunkX = startX; chunkX < endX; chunkX++) {
+      for (let chunkZ = startZ; chunkZ < endZ; chunkZ++) {
+        const chunkKey = getChunkKey(chunkX, chunkZ);
+        
+        if (!loadedChunks[chunkKey]) {
+          console.log(`Generating chunk ${chunkKey}`);
+          const chunkData = await generateChunk(room, chunkX, chunkZ, seed);
+          chunks[chunkKey] = chunkData;
         }
       }
-      
-      // Add some water features
-      for (let x = 10; x < 15; x++) {
-        for (let z = 10; z < 15; z++) {
-          blocks[`${x},0,${z}`] = BLOCKS.WATER;
-        }
-      }
-      
-      // Create a small tree
-      blocks[`16,0,16`] = BLOCKS.DIRT;
-      blocks[`16,1,16`] = BLOCKS.WOOD;
-      blocks[`16,2,16`] = BLOCKS.WOOD;
-      blocks[`16,3,16`] = BLOCKS.WOOD;
-      
-      for (let x = 15; x <= 17; x++) {
-        for (let y = 4; y <= 5; y++) {
-          for (let z = 15; z <= 17; z++) {
-            blocks[`${x},${y},${z}`] = BLOCKS.LEAVES;
-          }
-        }
-      }
-      
-      // Save the world
-      try {
-        worldData = await room.collection('world').create({
-          blocks: blocks
-        });
-        console.log("New world created with ID:", worldData.id);
-      } catch (error) {
-        console.error("Failed to create world:", error);
-        throw error;
-      }
-    } else {
-      console.log("Loading existing world...");
-      worldData = worlds[0];
-      console.log("World loaded with ID:", worldData.id);
     }
     
-    return worldData;
+    console.log("Initial chunks loaded/generated");
+    return chunks;
   } catch (error) {
     console.error("Error initializing world:", error);
     document.getElementById('loading').textContent = 'Error loading world. Please refresh the page.';
@@ -116,26 +84,121 @@ export async function initWorld(room, scene) {
   }
 }
 
-// Render the world
-export function renderWorld(scene, worldData, blockMeshes) {
+// Generate a new chunk
+async function generateChunk(room, chunkX, chunkZ, seed) {
+  try {
+    const chunkKey = getChunkKey(chunkX, chunkZ);
+    
+    // Generate terrain
+    const blocks = generateChunkTerrain(chunkX, chunkZ, seed);
+    
+    // Save to database
+    const chunkData = await room.collection('chunk').create({
+      chunkKey,
+      chunkX,
+      chunkZ,
+      blocks
+    });
+    
+    console.log(`Created chunk ${chunkKey} with ID ${chunkData.id}`);
+    return chunkData;
+  } catch (error) {
+    console.error(`Error generating chunk ${chunkX},${chunkZ}:`, error);
+    throw error;
+  }
+}
+
+// Load a chunk that isn't currently loaded
+export async function loadChunk(room, chunkX, chunkZ, seed) {
+  const chunkKey = getChunkKey(chunkX, chunkZ);
+  
+  // Try to find existing chunk in database
+  const existingChunks = room.collection('chunk').filter({chunkKey}).getList();
+  
+  if (existingChunks && existingChunks.length > 0) {
+    console.log(`Loaded existing chunk ${chunkKey}`);
+    return existingChunks[0];
+  } else {
+    // Generate new chunk
+    console.log(`Generating new chunk ${chunkKey}`);
+    return await generateChunk(room, chunkX, chunkZ, seed);
+  }
+}
+
+// Render world chunks
+export function renderWorld(scene, chunks, blockMeshes) {
   // Clear existing blocks
   Object.values(blockMeshes).forEach(mesh => {
     scene.remove(mesh);
   });
   const newBlockMeshes = {};
   
-  // Render blocks
-  for (const [coords, blockType] of Object.entries(worldData.blocks)) {
-    if (blockType === BLOCKS.AIR) continue;
+  // Render all blocks from all chunks
+  for (const chunkKey in chunks) {
+    const chunk = chunks[chunkKey];
+    if (!chunk || !chunk.blocks) continue;
     
-    const [x, y, z] = coords.split(',').map(Number);
-    const mesh = createBlockMesh(x, y, z, blockType);
+    const chunkX = chunk.chunkX;
+    const chunkZ = chunk.chunkZ;
+    const baseX = chunkX * CHUNK_SIZE;
+    const baseZ = chunkZ * CHUNK_SIZE;
     
-    if (mesh) {
-      scene.add(mesh);
-      newBlockMeshes[coords] = mesh;
+    // Render blocks
+    for (const [blockCoords, blockType] of Object.entries(chunk.blocks)) {
+      if (blockType === BLOCKS.AIR) continue;
+      
+      const [localX, y, localZ] = blockCoords.split(',').map(Number);
+      const worldX = baseX + localX;
+      const worldZ = baseZ + localZ;
+      const worldCoords = `${worldX},${y},${worldZ}`;
+      
+      const mesh = createBlockMesh(worldX, y, worldZ, blockType);
+      
+      if (mesh) {
+        scene.add(mesh);
+        newBlockMeshes[worldCoords] = mesh;
+      }
     }
   }
   
   return newBlockMeshes;
+}
+
+// Update a block in a chunk
+export async function updateBlock(room, chunks, x, y, z, blockType) {
+  // Get chunk coordinates
+  const { chunkX, chunkZ } = getChunkCoords(x, z);
+  const chunkKey = getChunkKey(chunkX, chunkZ);
+  
+  // Calculate local coordinates within chunk
+  const localX = ((x % CHUNK_SIZE) + CHUNK_SIZE) % CHUNK_SIZE;
+  const localZ = ((z % CHUNK_SIZE) + CHUNK_SIZE) % CHUNK_SIZE;
+  const localCoords = `${localX},${y},${localZ}`;
+  
+  // Get or create chunk
+  if (!chunks[chunkKey]) {
+    console.log(`Chunk ${chunkKey} not loaded, loading...`);
+    chunks[chunkKey] = await loadChunk(room, chunkX, chunkZ, room.worldSeed);
+  }
+  
+  const chunk = chunks[chunkKey];
+  
+  // Update block in chunk
+  if (blockType === BLOCKS.AIR) {
+    delete chunk.blocks[localCoords];
+  } else {
+    chunk.blocks[localCoords] = blockType;
+  }
+  
+  try {
+    // Update the database
+    await room.collection('chunk').update(chunk.id, {
+      blocks: {...chunk.blocks} // Create new object to ensure update is detected
+    });
+    
+    return true;
+  } catch (error) {
+    console.error(`Failed to update chunk ${chunkKey}:`, error);
+    return false;
+  }
 }

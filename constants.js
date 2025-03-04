@@ -1,5 +1,6 @@
 // Game constants
 export const WORLD_SIZE = 32; // 32x32 blocks
+export const CHUNK_SIZE = 16; // 16x16 blocks per chunk
 export const BLOCK_SIZE = 1;
 export const BLOCKS = {
   AIR: 0,
@@ -35,4 +36,3 @@ export const BLOCK_NAMES = {
   [BLOCKS.WATER]: 'Water',
   [BLOCKS.GLASS]: 'Glass'
 };
-
