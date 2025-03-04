@@ -1,46 +1,12 @@
 import * as THREE from 'three';
 import { PointerLockControls } from 'three/addons/controls/PointerLockControls.js';
+import { BLOCKS, BLOCK_NAMES, WORLD_SIZE } from './constants.js';
+import { initWorld, renderWorld, createBlockMesh } from './world.js';
+import { createPlayerMesh, updatePlayerPositions } from './players.js';
+import { initBlockSelector } from './ui.js';
 
 // Connect to the multiplayer room
-const room = new WebsimSocket();
-
-// Constants
-const WORLD_SIZE = 32; // 32x32 blocks
-const BLOCK_SIZE = 1;
-const BLOCKS = {
-  AIR: 0,
-  GRASS: 1,
-  DIRT: 2,
-  STONE: 3,
-  WOOD: 4,
-  LEAVES: 5,
-  SAND: 6,
-  WATER: 7,
-  GLASS: 8
-};
-
-// Block colors and names
-const BLOCK_COLORS = {
-  [BLOCKS.GRASS]: '#5ab552',
-  [BLOCKS.DIRT]: '#8b5a2b',
-  [BLOCKS.STONE]: '#888888',
-  [BLOCKS.WOOD]: '#6d4c41',
-  [BLOCKS.LEAVES]: '#388e3c',
-  [BLOCKS.SAND]: '#e6c88e',
-  [BLOCKS.WATER]: '#2196f3',
-  [BLOCKS.GLASS]: '#a5d6f7'
-};
-
-const BLOCK_NAMES = {
-  [BLOCKS.GRASS]: 'Grass',
-  [BLOCKS.DIRT]: 'Dirt',
-  [BLOCKS.STONE]: 'Stone',
-  [BLOCKS.WOOD]: 'Wood',
-  [BLOCKS.LEAVES]: 'Leaves',
-  [BLOCKS.SAND]: 'Sand',
-  [BLOCKS.WATER]: 'Water',
-  [BLOCKS.GLASS]: 'Glass'
-};
+const room = new window.WebsimSocket();
 
 // Setup Three.js scene
 const scene = new THREE.Scene();
@@ -77,146 +43,15 @@ const raycaster = new THREE.Raycaster();
 const mouse = new THREE.Vector2();
 let selectedBlock = BLOCKS.GRASS;
 
-// Materials
-const blockMaterials = {};
-for (const [blockType, color] of Object.entries(BLOCK_COLORS)) {
-  blockMaterials[blockType] = new THREE.MeshLambertMaterial({ color });
-}
-
 // Global world data
 let worldData = null;
 let blockMeshes = {};
 let playerMeshes = {};
+let playerPositions = {};
 
-// Initialize block selector
-function initBlockSelector() {
-  const selector = document.getElementById('block-selector');
-  
-  for (const [blockType, color] of Object.entries(BLOCK_COLORS)) {
-    if (blockType == BLOCKS.AIR) continue;
-    
-    const blockOption = document.createElement('div');
-    blockOption.className = 'block-option';
-    blockOption.style.backgroundColor = color;
-    blockOption.dataset.type = blockType;
-    
-    if (parseInt(blockType) === selectedBlock) {
-      blockOption.classList.add('selected');
-    }
-    
-    blockOption.addEventListener('click', () => {
-      document.querySelectorAll('.block-option').forEach(el => el.classList.remove('selected'));
-      blockOption.classList.add('selected');
-      selectedBlock = parseInt(blockType);
-      document.getElementById('selected-block').textContent = BLOCK_NAMES[selectedBlock];
-    });
-    
-    selector.appendChild(blockOption);
-  }
-}
-
-// Initialize the world
-async function initWorld() {
-  document.getElementById('loading').style.display = 'flex';
-  
-  try {
-    // Check if we have a world in the database
-    const worlds = room.collection('world').getList();
-    
-    if (worlds.length === 0) {
-      console.log("Creating new world...");
-      // Create a flat world with grass on top and dirt underneath
-      const blocks = {};
-      
-      for (let x = 0; x < WORLD_SIZE; x++) {
-        for (let z = 0; z < WORLD_SIZE; z++) {
-          // Ground level is y=0
-          blocks[`${x},0,${z}`] = BLOCKS.GRASS;
-          
-          // Dirt underneath
-          for (let y = -1; y >= -3; y--) {
-            blocks[`${x},${y},${z}`] = BLOCKS.DIRT;
-          }
-          
-          // Stone below dirt
-          for (let y = -4; y >= -8; y--) {
-            blocks[`${x},${y},${z}`] = BLOCKS.STONE;
-          }
-        }
-      }
-      
-      // Add some water features
-      for (let x = 10; x < 15; x++) {
-        for (let z = 10; z < 15; z++) {
-          blocks[`${x},0,${z}`] = BLOCKS.WATER;
-        }
-      }
-      
-      // Create a small tree
-      blocks[`16,0,16`] = BLOCKS.DIRT;
-      blocks[`16,1,16`] = BLOCKS.WOOD;
-      blocks[`16,2,16`] = BLOCKS.WOOD;
-      blocks[`16,3,16`] = BLOCKS.WOOD;
-      
-      for (let x = 15; x <= 17; x++) {
-        for (let y = 4; y <= 5; y++) {
-          for (let z = 15; z <= 17; z++) {
-            blocks[`${x},${y},${z}`] = BLOCKS.LEAVES;
-          }
-        }
-      }
-      
-      // Save the world
-      worldData = await room.collection('world').create({
-        blocks: blocks
-      });
-    } else {
-      console.log("Loading existing world...");
-      worldData = worlds[0];
-    }
-    
-    renderWorld();
-    document.getElementById('loading').style.display = 'none';
-  } catch (error) {
-    console.error("Error initializing world:", error);
-    document.getElementById('loading').textContent = 'Error loading world. Please refresh the page.';
-  }
-}
-
-// Create a block mesh
-function createBlockMesh(x, y, z, blockType) {
-  if (blockType === BLOCKS.AIR) return null;
-  
-  const geometry = new THREE.BoxGeometry(BLOCK_SIZE, BLOCK_SIZE, BLOCK_SIZE);
-  const material = blockMaterials[blockType];
-  const mesh = new THREE.Mesh(geometry, material);
-  
-  mesh.position.set(x, y, z);
-  mesh.userData = { blockType, coords: { x, y, z } };
-  
-  return mesh;
-}
-
-// Render the world
-function renderWorld() {
-  // Clear existing blocks
-  Object.values(blockMeshes).forEach(mesh => {
-    scene.remove(mesh);
-  });
-  blockMeshes = {};
-  
-  // Render blocks
-  for (const [coords, blockType] of Object.entries(worldData.blocks)) {
-    if (blockType === BLOCKS.AIR) continue;
-    
-    const [x, y, z] = coords.split(',').map(Number);
-    const mesh = createBlockMesh(x, y, z, blockType);
-    
-    if (mesh) {
-      scene.add(mesh);
-      blockMeshes[coords] = mesh;
-    }
-  }
+// Set selected block function
+function setSelectedBlock(blockType) {
+  selectedBlock = blockType;
 }
 
 // Update a block
@@ -304,92 +139,6 @@ function handleBlockInteraction(event) {
   }
 }
 
-// Create player representation
-function createPlayerMesh(clientId, username) {
-  const group = new THREE.Group();
-  
-  // Body
-  const bodyGeometry = new THREE.BoxGeometry(0.6, 1.2, 0.6);
-  const bodyMaterial = new THREE.MeshLambertMaterial({ color: 0x1e88e5 });
-  const body = new THREE.Mesh(bodyGeometry, bodyMaterial);
-  body.position.y = 0.6;
-  group.add(body);
-  
-  // Head
-  const headGeometry = new THREE.BoxGeometry(0.6, 0.6, 0.6);
-  const headMaterial = new THREE.MeshLambertMaterial({ color: 0xffcc80 });
-  const head = new THREE.Mesh(headGeometry, headMaterial);
-  head.position.y = 1.5;
-  group.add(head);
-  
-  // Username text
-  const canvas = document.createElement('canvas');
-  const context = canvas.getContext('2d');
-  canvas.width = 256;
-  canvas.height = 64;
-  context.font = '24px Arial';
-  context.fillStyle = 'white';
-  context.textAlign = 'center';
-  context.fillText(username, 128, 40);
-  
-  const texture = new THREE.CanvasTexture(canvas);
-  const nameGeo = new THREE.PlaneGeometry(1.5, 0.4);
-  const nameMat = new THREE.MeshBasicMaterial({
-    map: texture,
-    transparent: true,
-    depthWrite: false
-  });
-  const nameMesh = new THREE.Mesh(nameGeo, nameMat);
-  nameMesh.position.y = 2.1;
-  nameMesh.rotation.y = Math.PI;
-  group.add(nameMesh);
-  
-  // Make the name always face the camera
-  nameMesh.onBeforeRender = function() {
-    nameMesh.rotation.copy(camera.rotation);
-  };
-  
-  scene.add(group);
-  return group;
-}
-
-// Update player positions
-function updatePlayerPositions() {
-  for (const clientId in room.party.peers) {
-    if (clientId === room.party.client.id) continue; // Skip self
-    
-    const username = room.party.peers[clientId].username;
-    const position = playerPositions[clientId];
-    
-    if (position) {
-      if (!playerMeshes[clientId]) {
-        playerMeshes[clientId] = createPlayerMesh(clientId, username);
-      }
-      
-      playerMeshes[clientId].position.copy(position);
-    }
-  }
-  
-  // Remove disconnected players
-  for (const clientId in playerMeshes) {
-    if (!room.party.peers[clientId]) {
-      scene.remove(playerMeshes[clientId]);
-      delete playerMeshes[clientId];
-    }
-  }
-  
-  // Update player list UI
-  const playersList = document.getElementById('players-list');
-  playersList.innerHTML = '';
-  
-  for (const clientId in room.party.peers) {
-    const username = room.party.peers[clientId].username;
-    const item = document.createElement('div');
-    item.textContent = username + (clientId === room.party.client.id ? ' (You)' : '');
-    playersList.appendChild(item);
-  }
-}
-
 // Player movement and physics
 function updatePlayerMovement(deltaTime) {
   if (!controls.isLocked) return;
@@ -456,7 +205,7 @@ function checkCollisions() {
   const playerX = Math.floor(camera.position.x);
   const playerY = Math.floor(camera.position.y - 1); // Check below feet
   const playerZ = Math.floor(camera.position.z);
-  const blockBelow = worldData.blocks[`${playerX},${playerY},${playerZ}`];
+  const blockBelow = worldData?.blocks[`${playerX},${playerY},${playerZ}`];
   
   if (blockBelow && blockBelow !== BLOCKS.AIR) {
     isOnGround = true;
@@ -468,9 +217,6 @@ function checkCollisions() {
   if (camera.position.z < 0) camera.position.z = 0;
   if (camera.position.z > WORLD_SIZE) camera.position.z = WORLD_SIZE;
 }
-
-// Track player positions
-const playerPositions = {};
 
 // Handle messages
 room.onmessage = (event) => {
@@ -544,7 +290,7 @@ room.collection('world').subscribe((worlds) => {
     if (updatedWorld.id === worldData.id && 
         updatedWorld.username !== room.party.client.username) {
       worldData.blocks = updatedWorld.blocks;
-      renderWorld();
+      blockMeshes = renderWorld(scene, worldData, blockMeshes);
     }
   }
 });
@@ -628,19 +374,22 @@ function animate(time) {
   lastTime = time;
   
   updatePlayerMovement(deltaTime);
-  updatePlayerPositions();
+  updatePlayerPositions(room, scene, camera, playerMeshes, playerPositions);
   
   renderer.render(scene, camera);
 }
 
 // Initialize and start
-initBlockSelector();
+initBlockSelector(selectedBlock, setSelectedBlock);
+
 // Wait for WebsimSocket to connect before initializing the world
-room.onopen = () => {
-  initWorld().then(() => {
+room.onopen = async () => {
+  try {
+    worldData = await initWorld(room, scene);
+    blockMeshes = renderWorld(scene, worldData, blockMeshes);
     animate(0);
-  }).catch(error => {
+  } catch (error) {
     console.error("Failed to initialize world:", error);
     document.getElementById('loading').textContent = 'Error loading world. Please refresh the page.';
-  });
+  }
 };
