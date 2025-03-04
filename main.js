@@ -385,9 +385,18 @@ initBlockSelector(selectedBlock, setSelectedBlock);
 // Wait for WebsimSocket to connect before initializing the world
 room.onopen = async () => {
   try {
-    worldData = await initWorld(room, scene);
-    blockMeshes = renderWorld(scene, worldData, blockMeshes);
-    animate(0);
+    // Wait a moment for the socket connection to fully establish
+    setTimeout(async () => {
+      const worlds = await room.collection('world').getList();
+      worldData = await initWorld(room, scene);
+      if (worldData) {
+        blockMeshes = renderWorld(scene, worldData, blockMeshes);
+        animate(0);
+        document.getElementById('loading').style.display = 'none';
+      } else {
+        throw new Error("Could not load or create world data");
+      }
+    }, 1000);
   } catch (error) {
     console.error("Failed to initialize world:", error);
     document.getElementById('loading').textContent = 'Error loading world. Please refresh the page.';

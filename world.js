@@ -23,14 +23,33 @@ export function createBlockMesh(x, y, z, blockType) {
 
 // Initialize the world
 export async function initWorld(room, scene) {
-  document.getElementById('loading').style.display = 'flex';
-  
   try {
-    // Check if we have a world in the database
-    const worlds = room.collection('world').getList();
+    // Get world data with a direct promise and allow time for data to load
+    const worlds = await new Promise(resolve => {
+      // First try to get data directly
+      let data = room.collection('world').getList();
+      if (data && data.length > 0) {
+        return resolve(data);
+      }
+      
+      // If no data yet, subscribe to changes
+      const unsubscribe = room.collection('world').subscribe(worldData => {
+        if (worldData && worldData.length > 0) {
+          unsubscribe();
+          resolve(worldData);
+        }
+      });
+      
+      // Fallback if no data arrives after 3 seconds
+      setTimeout(() => {
+        unsubscribe();
+        resolve([]);
+      }, 3000);
+    });
+    
     let worldData;
     
-    if (worlds.length === 0) {
+    if (!worlds || worlds.length === 0) {
       console.log("Creating new world...");
       // Create a flat world with grass on top and dirt underneath
       const blocks = {};
@@ -82,7 +101,6 @@ export async function initWorld(room, scene) {
       worldData = worlds[0];
     }
     
-    document.getElementById('loading').style.display = 'none';
     return worldData;
   } catch (error) {
     console.error("Error initializing world:", error);
