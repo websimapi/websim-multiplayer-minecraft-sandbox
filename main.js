@@ -42,6 +42,7 @@ const gravity = 0.01;
 const raycaster = new THREE.Raycaster();
 const mouse = new THREE.Vector2();
 let selectedBlock = BLOCKS.GRASS;
+let blockOutline = null; // Block outline wireframe
 
 // Global world data
 let worldData = null;
@@ -97,15 +98,66 @@ async function updateBlock(x, y, z, blockType) {
   }
 }
 
+// Create block outline wireframe
+function createBlockOutline() {
+  const outlineGeometry = new THREE.BoxGeometry(1.001, 1.001, 1.001);
+  const outlineMaterial = new THREE.MeshBasicMaterial({
+    color: 0xffffff, 
+    wireframe: true, 
+    opacity: 0.8,
+    transparent: true
+  });
+  blockOutline = new THREE.Mesh(outlineGeometry, outlineMaterial);
+  scene.add(blockOutline);
+  blockOutline.visible = false;
+}
+
+// Update block outline position
+function updateBlockOutline() {
+  if (!controls.isLocked || !blockOutline) return;
+  
+  // Calculate mouse position - center of screen for pointer lock controls
+  mouse.x = 0;
+  mouse.y = 0;
+  
+  // Update raycaster from camera center
+  raycaster.setFromCamera(mouse, camera);
+  
+  // Find intersections with blocks
+  const intersects = raycaster.intersectObjects(Object.values(blockMeshes));
+  
+  if (intersects.length > 0) {
+    const intersect = intersects[0];
+    const blockCoords = intersect.object.userData.coords;
+    
+    // Update cursor info
+    document.getElementById('cursor-position').textContent = 
+      `(${blockCoords.x}, ${blockCoords.y}, ${blockCoords.z})`;
+    
+    // Position for placing a new block
+    if (blockOutline) {
+      const normal = intersect.face.normal;
+      const newX = blockCoords.x + normal.x;
+      const newY = blockCoords.y + normal.y;
+      const newZ = blockCoords.z + normal.z;
+      
+      // Show outline for placing block
+      blockOutline.position.set(newX, newY, newZ);
+      blockOutline.visible = true;
+    }
+  } else {
+    if (blockOutline) {
+      blockOutline.visible = false;
+    }
+    document.getElementById('cursor-position').textContent = 'No target';
+  }
+}
+
 // Handle block interaction
 function handleBlockInteraction(event) {
   if (!controls.isLocked) return;
   
-  // Calculate mouse position
-  mouse.x = (event.clientX / window.innerWidth) * 2 - 1;
-  mouse.y = -(event.clientY / window.innerHeight) * 2 + 1;
-  
-  // Update raycaster
+  // Block interaction now uses the same raycasting as the outline
   raycaster.setFromCamera(mouse, camera);
   
   // Find intersections with blocks
@@ -379,12 +431,14 @@ function animate(time) {
   
   updatePlayerMovement(deltaTime);
   updatePlayerPositions(room, scene, camera, playerMeshes, playerPositions);
+  updateBlockOutline(); // Update block outline position
   
   renderer.render(scene, camera);
 }
 
 // Initialize and start
 initBlockSelector(selectedBlock, setSelectedBlock);
+createBlockOutline(); // Create the block outline wireframe
 
 // Wait for WebsimSocket to connect before initializing the world
 room.onopen = async () => {
