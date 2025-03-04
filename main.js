@@ -79,18 +79,22 @@ async function updateBlock(x, y, z, blockType) {
     }
   }
   
-  // Send update to the database
-  await room.collection('world').update(worldData.id, {
-    blocks: worldData.blocks
-  });
-  
-  // Broadcast the block update to other players
-  room.send({
-    type: 'blockUpdate',
-    x, y, z, blockType,
-    clientId: room.party.client.id,
-    username: room.party.client.username
-  });
+  try {
+    // Send update to the database - ensure we're updating the existing row
+    await room.collection('world').update(worldData.id, {
+      blocks: {...worldData.blocks} // Create a new object to ensure the update is detected
+    });
+    
+    // Broadcast the block update to other players
+    room.send({
+      type: 'blockUpdate',
+      x, y, z, blockType,
+      clientId: room.party.client.id,
+      username: room.party.client.username
+    });
+  } catch (error) {
+    console.error("Failed to update world in database:", error);
+  }
 }
 
 // Handle block interaction
@@ -385,18 +389,20 @@ initBlockSelector(selectedBlock, setSelectedBlock);
 // Wait for WebsimSocket to connect before initializing the world
 room.onopen = async () => {
   try {
-    // Wait a moment for the socket connection to fully establish
-    setTimeout(async () => {
-      const worlds = await room.collection('world').getList();
-      worldData = await initWorld(room, scene);
-      if (worldData) {
-        blockMeshes = renderWorld(scene, worldData, blockMeshes);
-        animate(0);
-        document.getElementById('loading').style.display = 'none';
-      } else {
-        throw new Error("Could not load or create world data");
-      }
-    }, 1000);
+    console.log("WebSocket connected, initializing world...");
+    document.getElementById('loading').textContent = 'Connecting to world...';
+    
+    // Initialize world with a shorter timeout
+    worldData = await initWorld(room, scene);
+    
+    if (worldData) {
+      console.log("World data loaded successfully:", worldData.id);
+      blockMeshes = renderWorld(scene, worldData, blockMeshes);
+      animate(0);
+      document.getElementById('loading').style.display = 'none';
+    } else {
+      throw new Error("Could not load or create world data");
+    }
   } catch (error) {
     console.error("Failed to initialize world:", error);
     document.getElementById('loading').textContent = 'Error loading world. Please refresh the page.';

@@ -24,33 +24,33 @@ export function createBlockMesh(x, y, z, blockType) {
 // Initialize the world
 export async function initWorld(room, scene) {
   try {
-    // Get world data with a direct promise and allow time for data to load
-    const worlds = await new Promise(resolve => {
-      // First try to get data directly
-      let data = room.collection('world').getList();
-      if (data && data.length > 0) {
-        return resolve(data);
-      }
-      
-      // If no data yet, subscribe to changes
-      const unsubscribe = room.collection('world').subscribe(worldData => {
-        if (worldData && worldData.length > 0) {
-          unsubscribe();
-          resolve(worldData);
-        }
+    console.log("Attempting to load world data...");
+    
+    // Try to get existing world data first
+    let worlds = room.collection('world').getList();
+    
+    // If no data yet, wait for it with a timeout
+    if (!worlds || worlds.length === 0) {
+      worlds = await new Promise((resolve, reject) => {
+        const timeout = setTimeout(() => {
+          console.log("World data timeout - creating new world");
+          resolve([]);
+        }, 2000);
+        
+        const unsubscribe = room.collection('world').subscribe(worldData => {
+          if (worldData && worldData.length > 0) {
+            clearTimeout(timeout);
+            unsubscribe();
+            resolve(worldData);
+          }
+        });
       });
-      
-      // Fallback if no data arrives after 3 seconds
-      setTimeout(() => {
-        unsubscribe();
-        resolve([]);
-      }, 3000);
-    });
+    }
     
     let worldData;
     
     if (!worlds || worlds.length === 0) {
-      console.log("Creating new world...");
+      console.log("No existing world found. Creating new world...");
       // Create a flat world with grass on top and dirt underneath
       const blocks = {};
       
@@ -93,12 +93,19 @@ export async function initWorld(room, scene) {
       }
       
       // Save the world
-      worldData = await room.collection('world').create({
-        blocks: blocks
-      });
+      try {
+        worldData = await room.collection('world').create({
+          blocks: blocks
+        });
+        console.log("New world created with ID:", worldData.id);
+      } catch (error) {
+        console.error("Failed to create world:", error);
+        throw error;
+      }
     } else {
       console.log("Loading existing world...");
       worldData = worlds[0];
+      console.log("World loaded with ID:", worldData.id);
     }
     
     return worldData;
