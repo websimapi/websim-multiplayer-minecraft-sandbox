@@ -119,63 +119,68 @@ function initBlockSelector() {
 async function initWorld() {
   document.getElementById('loading').style.display = 'flex';
   
-  // Check if we have a world in the database
-  const worlds = room.collection('world').getList();
-  
-  if (worlds.length === 0) {
-    console.log("Creating new world...");
-    // Create a flat world with grass on top and dirt underneath
-    const blocks = {};
+  try {
+    // Check if we have a world in the database
+    const worlds = room.collection('world').getList();
     
-    for (let x = 0; x < WORLD_SIZE; x++) {
-      for (let z = 0; z < WORLD_SIZE; z++) {
-        // Ground level is y=0
-        blocks[`${x},0,${z}`] = BLOCKS.GRASS;
-        
-        // Dirt underneath
-        for (let y = -1; y >= -3; y--) {
-          blocks[`${x},${y},${z}`] = BLOCKS.DIRT;
-        }
-        
-        // Stone below dirt
-        for (let y = -4; y >= -8; y--) {
-          blocks[`${x},${y},${z}`] = BLOCKS.STONE;
-        }
-      }
-    }
-    
-    // Add some water features
-    for (let x = 10; x < 15; x++) {
-      for (let z = 10; z < 15; z++) {
-        blocks[`${x},0,${z}`] = BLOCKS.WATER;
-      }
-    }
-    
-    // Create a small tree
-    blocks[`16,0,16`] = BLOCKS.DIRT;
-    blocks[`16,1,16`] = BLOCKS.WOOD;
-    blocks[`16,2,16`] = BLOCKS.WOOD;
-    blocks[`16,3,16`] = BLOCKS.WOOD;
-    
-    for (let x = 15; x <= 17; x++) {
-      for (let y = 4; y <= 5; y++) {
-        for (let z = 15; z <= 17; z++) {
-          blocks[`${x},${y},${z}`] = BLOCKS.LEAVES;
+    if (worlds.length === 0) {
+      console.log("Creating new world...");
+      // Create a flat world with grass on top and dirt underneath
+      const blocks = {};
+      
+      for (let x = 0; x < WORLD_SIZE; x++) {
+        for (let z = 0; z < WORLD_SIZE; z++) {
+          // Ground level is y=0
+          blocks[`${x},0,${z}`] = BLOCKS.GRASS;
+          
+          // Dirt underneath
+          for (let y = -1; y >= -3; y--) {
+            blocks[`${x},${y},${z}`] = BLOCKS.DIRT;
+          }
+          
+          // Stone below dirt
+          for (let y = -4; y >= -8; y--) {
+            blocks[`${x},${y},${z}`] = BLOCKS.STONE;
+          }
         }
       }
+      
+      // Add some water features
+      for (let x = 10; x < 15; x++) {
+        for (let z = 10; z < 15; z++) {
+          blocks[`${x},0,${z}`] = BLOCKS.WATER;
+        }
+      }
+      
+      // Create a small tree
+      blocks[`16,0,16`] = BLOCKS.DIRT;
+      blocks[`16,1,16`] = BLOCKS.WOOD;
+      blocks[`16,2,16`] = BLOCKS.WOOD;
+      blocks[`16,3,16`] = BLOCKS.WOOD;
+      
+      for (let x = 15; x <= 17; x++) {
+        for (let y = 4; y <= 5; y++) {
+          for (let z = 15; z <= 17; z++) {
+            blocks[`${x},${y},${z}`] = BLOCKS.LEAVES;
+          }
+        }
+      }
+      
+      // Save the world
+      worldData = await room.collection('world').create({
+        blocks: blocks
+      });
+    } else {
+      console.log("Loading existing world...");
+      worldData = worlds[0];
     }
     
-    // Save the world
-    worldData = await room.collection('world').create({
-      blocks: blocks
-    });
-  } else {
-    console.log("Loading existing world...");
-    worldData = worlds[0];
+    renderWorld();
+    document.getElementById('loading').style.display = 'none';
+  } catch (error) {
+    console.error("Error initializing world:", error);
+    document.getElementById('loading').textContent = 'Error loading world. Please refresh the page.';
   }
-  
-  renderWorld();
-  document.getElementById('loading').style.display = 'none';
 }
 
 // Create a block mesh
@@ -630,7 +635,12 @@ function animate(time) {
 
 // Initialize and start
 initBlockSelector();
-initWorld().then(() => {
-  animate(0);
-});
-
+// Wait for WebsimSocket to connect before initializing the world
+room.onopen = () => {
+  initWorld().then(() => {
+    animate(0);
+  }).catch(error => {
+    console.error("Failed to initialize world:", error);
+    document.getElementById('loading').textContent = 'Error loading world. Please refresh the page.';
+  });
+};
