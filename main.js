@@ -1,13 +1,12 @@
 import * as THREE from 'three';
 import { PointerLockControls } from 'three/addons/controls/PointerLockControls.js';
-import { BLOCKS, BLOCK_NAMES, WORLD_SIZE, CHUNK_SIZE } from './constants.js';
-import { initWorld, renderWorld, createBlockMesh, updateBlock, getChunkCoords, getChunkKey, loadChunk } from './world.js';
+import { BLOCKS, BLOCK_NAMES, CHUNK_SIZE, RENDER_DISTANCE, WORLD_HEIGHT } from './constants.js';
+import { initWorld, loadChunksAroundPlayer, updateBlock, renderChunk, getLocalCoords } from './world.js';
 import { createPlayerMesh, updatePlayerPositions } from './players.js';
 import { initBlockSelector } from './ui.js';
 
 // Connect to the multiplayer room
 const room = new window.WebsimSocket();
-room.worldSeed = Math.floor(Math.random() * 1000000); // Default seed
 
 // Setup Three.js scene
 const scene = new THREE.Scene();
@@ -26,7 +25,7 @@ scene.add(directionalLight);
 
 // Controls
 const controls = new PointerLockControls(camera, document.body);
-camera.position.set(WORLD_SIZE / 2, 10, WORLD_SIZE / 2);
+camera.position.set(CHUNK_SIZE / 2, 10, CHUNK_SIZE / 2);
 let moveForward = false;
 let moveBackward = false;
 let moveLeft = false;
@@ -46,11 +45,11 @@ let selectedBlock = BLOCKS.GRASS;
 let blockOutline = null; // Block outline wireframe
 
 // Global world data
-let chunks = {};
+let worldData = null;
 let blockMeshes = {};
 let playerMeshes = {};
 let playerPositions = {};
-let visibleChunks = new Set();
+let chunksLoading = false;
 
 // Set selected block function
 function setSelectedBlock(blockType) {
@@ -58,42 +57,10 @@ function setSelectedBlock(blockType) {
 }
 
 // Update a block
-async function placeOrBreakBlock(x, y, z, blockType) {
-  // Update the block in the database and world data
-  const success = await updateBlock(room, chunks, x, y, z, blockType);
+async function handleBlockInteraction(event) {
+  if (!controls.isLocked || !worldData) return;
   
-  if (success) {
-    // Update the block visually
-    const worldCoords = `${x},${y},${z}`;
-    
-    if (blockMeshes[worldCoords]) {
-      scene.remove(blockMeshes[worldCoords]);
-      delete blockMeshes[worldCoords];
-    }
-    
-    if (blockType !== BLOCKS.AIR) {
-      const mesh = createBlockMesh(x, y, z, blockType);
-      if (mesh) {
-        scene.add(mesh);
-        blockMeshes[worldCoords] = mesh;
-      }
-    }
-    
-    // Broadcast the block update to other players
-    room.send({
-      type: 'blockUpdate',
-      x, y, z, blockType,
-      clientId: room.party.client.id,
-      username: room.party.client.username
-    });
-  }
-}
-
-// Handle block interaction
-function handleBlockInteraction(event) {
-  if (!controls.isLocked) return;
-  
-  // Block interaction using raycasting
+  // Block interaction uses raycasting
   raycaster.setFromCamera(mouse, camera);
   
   // Find intersections with blocks
@@ -120,195 +87,75 @@ function handleBlockInteraction(event) {
         const distZ = Math.abs(newZ - playerPos.z);
         
         if (!(distX < 1 && distY < 2 && distZ < 1)) {
-          placeOrBreakBlock(newX, newY, newZ, selectedBlock);
+          updateBlock(room, scene, worldData, blockMeshes, newX, newY, newZ, selectedBlock);
         }
       }
     }
     // Right click: break block
     else if (event.button === 2) {
-      placeOrBreakBlock(blockCoords.x, blockCoords.y, blockCoords.z, BLOCKS.AIR);
+      updateBlock(room, scene, worldData, blockMeshes, blockCoords.x, blockCoords.y, blockCoords.z, BLOCKS.AIR);
     }
   }
 }
 
-// Load chunks around the player
-async function updateLoadedChunks() {
-  const playerX = Math.floor(camera.position.x);
-  const playerZ = Math.floor(camera.position.z);
-  const { chunkX, chunkZ } = getChunkCoords(playerX, playerZ);
-  
-  // Render distance
-  const renderDistance = 3;
-  const newVisibleChunks = new Set();
-  
-  // Load chunks around player
-  for (let x = chunkX - renderDistance; x <= chunkX + renderDistance; x++) {
-    for (let z = chunkZ - renderDistance; z <= chunkZ + renderDistance; z++) {
-      const chunkKey = getChunkKey(x, z);
-      newVisibleChunks.add(chunkKey);
-      
-      // Load chunk if not already loaded
-      if (!chunks[chunkKey]) {
-        try {
-          chunks[chunkKey] = await loadChunk(room, x, z, room.worldSeed);
-        } catch (error) {
-          console.error(`Failed to load chunk ${chunkKey}:`, error);
-        }
-      }
-    }
-  }
-  
-  // Check if visible chunks have changed
-  let chunksChanged = false;
-  
-  if (visibleChunks.size !== newVisibleChunks.size) {
-    chunksChanged = true;
-  } else {
-    for (const chunkKey of newVisibleChunks) {
-      if (!visibleChunks.has(chunkKey)) {
-        chunksChanged = true;
-        break;
-      }
-    }
-  }
-  
-  // If chunks changed, re-render world
-  if (chunksChanged) {
-    visibleChunks = newVisibleChunks;
-    
-    // Filter chunks to only include visible ones
-    const visibleChunkData = {};
-    for (const chunkKey of visibleChunks) {
-      if (chunks[chunkKey]) {
-        visibleChunkData[chunkKey] = chunks[chunkKey];
-      }
-    }
-    
-    blockMeshes = renderWorld(scene, visibleChunkData, blockMeshes);
-  }
-}
-
-// Handle messages
-room.onmessage = (event) => {
-  const data = event.data;
-  
-  switch (data.type) {
-    case 'blockUpdate':
-      if (data.clientId !== room.party.client.id) {
-        // Another player updated a block
-        const { x, y, z, blockType } = data;
-        
-        // Update the world data
-        const { chunkX, chunkZ } = getChunkCoords(x, z);
-        const chunkKey = getChunkKey(chunkX, chunkZ);
-        
-        if (chunks[chunkKey]) {
-          // Calculate local coordinates within chunk
-          const localX = ((x % CHUNK_SIZE) + CHUNK_SIZE) % CHUNK_SIZE;
-          const localZ = ((z % CHUNK_SIZE) + CHUNK_SIZE) % CHUNK_SIZE;
-          const localCoords = `${localX},${y},${localZ}`;
-          
-          // Update the chunk data
-          if (blockType === BLOCKS.AIR) {
-            delete chunks[chunkKey].blocks[localCoords];
-          } else {
-            chunks[chunkKey].blocks[localCoords] = blockType;
-          }
-          
-          // Update the visual blocks if in render distance
-          if (visibleChunks.has(chunkKey)) {
-            const worldCoords = `${x},${y},${z}`;
-            
-            if (blockMeshes[worldCoords]) {
-              scene.remove(blockMeshes[worldCoords]);
-              delete blockMeshes[worldCoords];
-            }
-            
-            if (blockType !== BLOCKS.AIR) {
-              const mesh = createBlockMesh(x, y, z, blockType);
-              if (mesh) {
-                scene.add(mesh);
-                blockMeshes[worldCoords] = mesh;
-              }
-            }
-          }
-        }
-      }
-      break;
-    
-    case 'worldSeed':
-      // Sync world seed
-      room.worldSeed = data.seed;
-      console.log(`Received world seed: ${room.worldSeed}`);
-      break;
-      
-    case 'playerMove':
-      // Update player position
-      const { clientId, position } = data;
-      if (clientId !== room.party.client.id) {
-        playerPositions[clientId] = new THREE.Vector3().fromArray(position);
-      }
-      break;
-      
-    case 'connected':
-      console.log(`${data.username} connected`);
-      // Send current world seed to the new player
-      room.send({
-        type: 'worldSeed',
-        seed: room.worldSeed
-      });
-      
-      // Send the current player position to the new player
-      room.send({
-        type: 'playerMove',
-        position: camera.position.toArray(),
-        clientId: room.party.client.id
-      });
-      break;
-      
-    case 'disconnected':
-      console.log(`${data.username} disconnected`);
-      delete playerPositions[data.clientId];
-      if (playerMeshes[data.clientId]) {
-        scene.remove(playerMeshes[data.clientId]);
-        delete playerMeshes[data.clientId];
-      }
-      break;
-  }
-};
-
-// Handle database updates - chunk collection subscription
-room.collection('chunk').subscribe((chunkRecords) => {
-  if (!chunkRecords || chunkRecords.length === 0) return;
-  
-  chunkRecords.forEach(chunkRecord => {
-    const { chunkKey, username } = chunkRecord;
-    
-    // Skip updates from ourselves
-    if (username === room.party.client.username) return;
-    
-    // Update local chunk data if we have it loaded
-    if (chunks[chunkKey]) {
-      chunks[chunkKey] = chunkRecord;
-      
-      // Re-render if the chunk is currently visible
-      if (visibleChunks.has(chunkKey)) {
-        const visibleChunkData = {};
-        for (const visibleKey of visibleChunks) {
-          if (chunks[visibleKey]) {
-            visibleChunkData[visibleKey] = chunks[visibleKey];
-          }
-        }
-        
-        blockMeshes = renderWorld(scene, visibleChunkData, blockMeshes);
-      }
-    }
+// Create block outline wireframe
+function createBlockOutline() {
+  const outlineGeometry = new THREE.BoxGeometry(1.001, 1.001, 1.001);
+  const outlineMaterial = new THREE.MeshBasicMaterial({
+    color: 0xffffff, 
+    wireframe: true, 
+    opacity: 0.8,
+    transparent: true
   });
-});
+  blockOutline = new THREE.Mesh(outlineGeometry, outlineMaterial);
+  scene.add(blockOutline);
+  blockOutline.visible = false;
+}
+
+// Update block outline position
+function updateBlockOutline() {
+  if (!controls.isLocked || !blockOutline || !worldData) return;
+  
+  // Calculate mouse position - center of screen for pointer lock controls
+  mouse.x = 0;
+  mouse.y = 0;
+  
+  // Update raycaster from camera center
+  raycaster.setFromCamera(mouse, camera);
+  
+  // Find intersections with blocks
+  const intersects = raycaster.intersectObjects(Object.values(blockMeshes));
+  
+  if (intersects.length > 0) {
+    const intersect = intersects[0];
+    const blockCoords = intersect.object.userData.coords;
+    
+    // Update cursor info
+    document.getElementById('cursor-position').textContent = 
+      `(${blockCoords.x}, ${blockCoords.y}, ${blockCoords.z})`;
+    
+    // Position for placing a new block
+    if (blockOutline) {
+      const normal = intersect.face.normal;
+      const newX = blockCoords.x + normal.x;
+      const newY = blockCoords.y + normal.y;
+      const newZ = blockCoords.z + normal.z;
+      
+      // Show outline for placing block
+      blockOutline.position.set(newX, newY, newZ);
+      blockOutline.visible = true;
+    }
+  } else {
+    if (blockOutline) {
+      blockOutline.visible = false;
+    }
+    document.getElementById('cursor-position').textContent = 'No target';
+  }
+}
 
 // Player movement and physics
 function updatePlayerMovement(deltaTime) {
-  if (!controls.isLocked) return;
+  if (!controls.isLocked || !worldData) return;
   
   // Apply gravity
   if (isOnGround) {
@@ -356,6 +203,23 @@ function updatePlayerMovement(deltaTime) {
     position: camera.position.toArray(),
     clientId: room.party.client.id
   });
+  
+  // Check if we need to load new chunks
+  const playerChunkX = Math.floor(camera.position.x / CHUNK_SIZE);
+  const playerChunkZ = Math.floor(camera.position.z / CHUNK_SIZE);
+  
+  // Load chunks if player moved to a new chunk and we're not already loading
+  if (!chunksLoading) {
+    chunksLoading = true;
+    loadChunksAroundPlayer(room, scene, worldData, blockMeshes, camera.position.x, camera.position.z, RENDER_DISTANCE)
+      .then(() => {
+        chunksLoading = false;
+      })
+      .catch(error => {
+        console.error("Error loading chunks:", error);
+        chunksLoading = false;
+      });
+  }
 }
 
 // Check for collisions with blocks
@@ -372,108 +236,107 @@ function checkCollisions() {
   const playerX = Math.floor(camera.position.x);
   const playerY = Math.floor(camera.position.y - 1); // Check below feet
   const playerZ = Math.floor(camera.position.z);
+  const blockBelow = worldData?.blocks[`${playerX},${playerY},${playerZ}`];
   
-  // Check collisions with all chunks
-  for (const chunkKey in chunks) {
-    const chunk = chunks[chunkKey];
-    const { chunkX, chunkZ } = getChunkCoordsFromKey(chunkKey);
-    
-    for (const coords in chunk.blocks) {
-      const [x, y, z] = coords.split(',').map(Number);
-      
-      if (x >= chunkX * CHUNK_SIZE && x < (chunkX + 1) * CHUNK_SIZE &&
-          z >= chunkZ * CHUNK_SIZE && z < (chunkZ + 1) * CHUNK_SIZE) {
-        if (y === playerY && Math.abs(x - playerX) < 1 && Math.abs(z - playerZ) < 1) {
-          isOnGround = true;
-        }
-      }
-    }
+  if (blockBelow && blockBelow !== BLOCKS.AIR) {
+    isOnGround = true;
   }
   
   // Simple boundary check
   if (camera.position.x < 0) camera.position.x = 0;
-  if (camera.position.x > WORLD_SIZE) camera.position.x = WORLD_SIZE;
+  if (camera.position.x > WORLD_HEIGHT) camera.position.x = WORLD_HEIGHT;
   if (camera.position.z < 0) camera.position.z = 0;
-  if (camera.position.z > WORLD_SIZE) camera.position.z = WORLD_SIZE;
+  if (camera.position.z > WORLD_HEIGHT) camera.position.z = WORLD_HEIGHT;
 }
 
-// Create block outline wireframe
-function createBlockOutline() {
-  const outlineGeometry = new THREE.BoxGeometry(1.001, 1.001, 1.001);
-  const outlineMaterial = new THREE.MeshBasicMaterial({
-    color: 0xffffff, 
-    wireframe: true, 
-    opacity: 0.8,
-    transparent: true
-  });
-  blockOutline = new THREE.Mesh(outlineGeometry, outlineMaterial);
-  scene.add(blockOutline);
-  blockOutline.visible = false;
-}
-
-// Update block outline position
-function updateBlockOutline() {
-  if (!controls.isLocked || !blockOutline) return;
+// Handle messages
+room.onmessage = (event) => {
+  const data = event.data;
   
-  // Calculate mouse position - center of screen for pointer lock controls
-  mouse.x = 0;
-  mouse.y = 0;
-  
-  // Update raycaster from camera center
-  raycaster.setFromCamera(mouse, camera);
-  
-  // Find intersections with blocks
-  const intersects = raycaster.intersectObjects(Object.values(blockMeshes));
-  
-  if (intersects.length > 0) {
-    const intersect = intersects[0];
-    const blockCoords = intersect.object.userData.coords;
-    
-    // Update cursor info
-    document.getElementById('cursor-position').textContent = 
-      `(${blockCoords.x}, ${blockCoords.y}, ${blockCoords.z})`;
-    
-    // Position for placing a new block
-    if (blockOutline) {
-      const normal = intersect.face.normal;
-      const newX = blockCoords.x + normal.x;
-      const newY = blockCoords.y + normal.y;
-      const newZ = blockCoords.z + normal.z;
+  switch (data.type) {
+    case 'blockUpdate':
+      if (data.clientId !== room.party.client.id && worldData) {
+        // Another player updated a block
+        const { x, y, z, blockType, chunkX, chunkZ } = data;
+        
+        // Update in our world data if the chunk is loaded
+        const chunkKey = `${chunkX},${chunkZ}`;
+        if (worldData.chunks[chunkKey]) {
+          const { localX, localZ } = getLocalCoords(x, z);
+          const localCoords = `${localX},${y},${localZ}`;
+          const worldCoords = `${x},${y},${z}`;
+          
+          // Update local chunk data
+          if (blockType === BLOCKS.AIR) {
+            delete worldData.chunks[chunkKey].blocks[localCoords];
+          } else {
+            worldData.chunks[chunkKey].blocks[localCoords] = blockType;
+          }
+          
+          // Update the block visually
+          if (blockMeshes[worldCoords]) {
+            scene.remove(blockMeshes[worldCoords]);
+            delete blockMeshes[worldCoords];
+          }
+          
+          if (blockType !== BLOCKS.AIR) {
+            const mesh = createBlockMesh(x, y, z, blockType);
+            if (mesh) {
+              scene.add(mesh);
+              blockMeshes[worldCoords] = mesh;
+            }
+          }
+        }
+      }
+      break;
       
-      // Show outline for placing block
-      blockOutline.position.set(newX, newY, newZ);
-      blockOutline.visible = true;
-    }
-  } else {
-    if (blockOutline) {
-      blockOutline.visible = false;
-    }
-    document.getElementById('cursor-position').textContent = 'No target';
+    case 'playerMove':
+      // Update player position
+      const { clientId, position } = data;
+      if (clientId !== room.party.client.id) {
+        playerPositions[clientId] = new THREE.Vector3().fromArray(position);
+      }
+      break;
+      
+    case 'connected':
+      console.log(`${data.username} connected`);
+      // Send the current player position to the new player
+      room.send({
+        type: 'playerMove',
+        position: camera.position.toArray(),
+        clientId: room.party.client.id
+      });
+      break;
+      
+    case 'disconnected':
+      console.log(`${data.username} disconnected`);
+      delete playerPositions[data.clientId];
+      if (playerMeshes[data.clientId]) {
+        scene.remove(playerMeshes[data.clientId]);
+        delete playerMeshes[data.clientId];
+      }
+      break;
   }
-}
+};
 
-// Animation loop
-let lastTime = 0;
-let chunkUpdateCounter = 0;
-function animate(time) {
-  requestAnimationFrame(animate);
+// Handle database updates for chunks
+room.collection('chunk').subscribe((chunks) => {
+  if (!worldData) return;
   
-  const deltaTime = (time - lastTime) / 1000;
-  lastTime = time;
-  
-  updatePlayerMovement(deltaTime);
-  updatePlayerPositions(room, scene, camera, playerMeshes, playerPositions);
-  updateBlockOutline(); // Update block outline position
-  
-  // Check for new chunks to load every few frames
-  chunkUpdateCounter++;
-  if (chunkUpdateCounter > 30) { // Check every ~0.5 seconds
-    chunkUpdateCounter = 0;
-    updateLoadedChunks();
+  for (const chunk of chunks) {
+    // If we have this chunk loaded, update it if the change is from another client
+    if (worldData.chunks[chunk.chunkKey] && 
+        chunk.id === worldData.chunks[chunk.chunkKey].id &&
+        chunk.username !== room.party.client.username) {
+      
+      // Update our local copy
+      worldData.chunks[chunk.chunkKey].blocks = chunk.blocks;
+      
+      // Re-render the chunk
+      renderChunk(scene, chunk, blockMeshes, chunk.chunkX, chunk.chunkZ);
+    }
   }
-  
-  renderer.render(scene, camera);
-}
+});
 
 // Event listeners
 document.addEventListener('mousedown', handleBlockInteraction);
@@ -545,6 +408,21 @@ window.addEventListener('resize', () => {
   renderer.setSize(window.innerWidth, window.innerHeight);
 });
 
+// Animation loop
+let lastTime = 0;
+function animate(time) {
+  requestAnimationFrame(animate);
+  
+  const deltaTime = (time - lastTime) / 1000;
+  lastTime = time;
+  
+  updatePlayerMovement(deltaTime);
+  updatePlayerPositions(room, scene, camera, playerMeshes, playerPositions);
+  updateBlockOutline(); // Update block outline position
+  
+  renderer.render(scene, camera);
+}
+
 // Initialize and start
 initBlockSelector(selectedBlock, setSelectedBlock);
 createBlockOutline(); // Create the block outline wireframe
@@ -553,39 +431,21 @@ createBlockOutline(); // Create the block outline wireframe
 room.onopen = async () => {
   try {
     console.log("WebSocket connected, initializing world...");
-    document.getElementById('loading').textContent = 'Connecting to world...';
+    document.getElementById('loading').textContent = 'Generating world...';
     
-    // Check if we need to create a seed
-    const worldSettings = room.collection('worldSettings').getList();
+    // Initialize world
+    worldData = await initWorld(room, scene);
     
-    if (!worldSettings || worldSettings.length === 0) {
-      // Create a new seed
-      room.worldSeed = Math.floor(Math.random() * 1000000);
-      console.log("Creating new world with seed:", room.worldSeed);
+    if (worldData) {
+      console.log("World initialized with seed:", worldData.seed);
       
-      try {
-        await room.collection('worldSettings').create({
-          seed: room.worldSeed
-        });
-      } catch (error) {
-        console.warn("Failed to save seed, another client may have done it first:", error);
-      }
-    } else {
-      // Use existing seed
-      room.worldSeed = worldSettings[0].seed;
-      console.log("Using existing world seed:", room.worldSeed);
-    }
-    
-    // Initialize chunks
-    chunks = await initWorld(room, scene, room.worldSeed);
-    
-    if (chunks) {
-      console.log("Chunks loaded successfully");
-      updateLoadedChunks(); // Initial load of chunks
+      // Load chunks around the initial player position
+      await loadChunksAroundPlayer(room, scene, worldData, blockMeshes, camera.position.x, camera.position.z, RENDER_DISTANCE);
+      
       animate(0);
       document.getElementById('loading').style.display = 'none';
     } else {
-      throw new Error("Could not load or create chunks");
+      throw new Error("Could not initialize world");
     }
   } catch (error) {
     console.error("Failed to initialize world:", error);
