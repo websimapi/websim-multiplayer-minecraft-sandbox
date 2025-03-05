@@ -53,7 +53,7 @@ function getChunkCoords(x, z) {
 }
 
 // Get local coordinates within a chunk
-function getLocalCoords(x, z) {
+export function getLocalCoords(x, z) {
   return {
     localX: ((x % CHUNK_SIZE) + CHUNK_SIZE) % CHUNK_SIZE,
     localZ: ((z % CHUNK_SIZE) + CHUNK_SIZE) % CHUNK_SIZE
